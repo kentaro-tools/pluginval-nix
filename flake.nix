@@ -3,5 +3,26 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-26.11";
 
-  outputs = _: { };
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+      platforms = [
+        "aarch64-darwin"
+      ];
+    in
+    {
+      packages = lib.genAttrs platforms (
+        system:
+        let
+          pluginval = nixpkgs.legacyPackages.${system}.callPackage ./package.nix { inherit platforms; };
+        in
+        {
+          inherit pluginval;
+          default = pluginval;
+        }
+      );
+
+      checks = lib.mapAttrs (_: packages: { inherit (packages) pluginval; }) self.packages;
+    };
 }
