@@ -4,10 +4,26 @@
   fetchFromGitHub,
   cmake,
   ninja,
+  pkg-config,
   rcodesign,
+  alsa-lib,
+  fontconfig,
+  freetype,
+  glib,
+  ladspa-header,
+  libx11,
+  libxcursor,
+  libxext,
+  libxi,
+  libxinerama,
+  libxrandr,
+  libxscrnsaver,
+  xvfb-run,
   platforms,
 }:
 let
+  inherit (stdenv.hostPlatform) isDarwin isLinux;
+
   magicEnumSrc = fetchFromGitHub {
     owner = "Neargye";
     repo = "magic_enum";
@@ -58,6 +74,16 @@ let
     rev = "c71f03bfc67c6245ffc6889cdb9edc61e5dc8219";
     hash = "sha256-48Qoe7r3ArMoqgJGC6p0b4ZVFb773oVjAM67NNoemtw=";
   };
+
+  x11Libs = [
+    libx11
+    libxcursor
+    libxext
+    libxi
+    libxinerama
+    libxrandr
+    libxscrnsaver
+  ];
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "pluginval";
@@ -72,7 +98,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   # rtcheck uses os_unfair_lock, introduced in macOS 10.12.
   # Keep temporary build paths out of the app's RPATH for reproducible builds.
-  postPatch = ''
+  postPatch = lib.optionalString isDarwin ''
     substituteInPlace CMakeLists.txt \
       --replace-fail 'set (CMAKE_OSX_DEPLOYMENT_TARGET "10.11" CACHE INTERNAL "")' "" \
       --replace-fail 'BUILD_RPATH "@executable_path/../Libraries"' \
@@ -84,11 +110,22 @@ stdenv.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     cmake
     ninja
-    rcodesign
-  ];
+  ]
+  ++ lib.optional isDarwin rcodesign
+  ++ lib.optional isLinux pkg-config;
+
+  buildInputs = lib.optionals isLinux (
+    [
+      alsa-lib
+      fontconfig
+      freetype
+      ladspa-header
+    ]
+    ++ x11Libs
+  );
 
   # The VST3 SDK checks both the environment and the CMake variable for Xcode.
-  env = {
+  env = lib.optionalAttrs isDarwin {
     XCODE_VERSION = "15.3";
   };
 
@@ -100,6 +137,8 @@ stdenv.mkDerivation (finalAttrs: {
     (lib.cmakeFeature "CPM_xxHash_SOURCE" xxHashSrc.outPath)
     (lib.cmakeFeature "CPM_juce_SOURCE" juceSrc.outPath)
     (lib.cmakeFeature "CPM_vst3sdk_SOURCE" vst3sdkSrc.outPath)
+  ]
+  ++ lib.optionals isDarwin [
     (lib.cmakeFeature "CPM_rtcheck_SOURCE" rtcheckSrc.outPath)
     (lib.cmakeFeature "XCODE_VERSION" finalAttrs.env.XCODE_VERSION)
   ];
@@ -110,21 +149,34 @@ stdenv.mkDerivation (finalAttrs: {
     runHook preInstall
 
     cd "pluginval_artefacts/$cmakeBuildType"
-    mkdir -p "$out/Applications" "$out/bin"
-    cp -R pluginval.app "$out/Applications/"
-    ln -s ../Applications/pluginval.app/Contents/MacOS/pluginval "$out/bin/pluginval"
+    ${lib.optionalString isDarwin ''
+      mkdir -p "$out/Applications" "$out/bin"
+      cp -R pluginval.app "$out/Applications/"
+      ln -s ../Applications/pluginval.app/Contents/MacOS/pluginval "$out/bin/pluginval"
+    ''}
+    ${lib.optionalString isLinux ''
+      install -Dm755 pluginval "$out/bin/pluginval"
+    ''}
 
     runHook postInstall
   '';
 
-  postFixup = ''
-    rcodesign sign "$out/Applications/pluginval.app"
-  '';
+  postFixup =
+    if isDarwin then
+      ''
+        rcodesign sign "$out/Applications/pluginval.app"
+      ''
+    else
+      # RPATH shrinking can drop paths for libraries JUCE loads via dlopen.
+      ''
+        patchelf --add-rpath "${lib.makeLibraryPath (x11Libs ++ [ glib ])}" "$out/bin/pluginval"
+      '';
 
   doInstallCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+  nativeInstallCheckInputs = lib.optional isLinux xvfb-run;
   installCheckPhase = ''
     runHook preInstallCheck
-    "$out/bin/pluginval" run-tests
+    ${lib.optionalString isLinux "xvfb-run -a "}"$out/bin/pluginval" run-tests
     runHook postInstallCheck
   '';
 
