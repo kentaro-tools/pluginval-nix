@@ -158,6 +158,7 @@ stdenv.mkDerivation (finalAttrs: {
       install -Dm755 pluginval "$out/bin/pluginval"
     ''}
 
+    install -Dm644 "$src/LICENSE" "$out/share/licenses/pluginval/LICENSE"
     runHook postInstall
   '';
 
